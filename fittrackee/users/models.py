@@ -808,7 +808,7 @@ class User(BaseModel):
         from fittrackee.visibility_levels import VisibilityLevel
 
         if current_user and current_user.id == self.id:
-            return Workout.workout_visibility.isnot(None)
+            return True
 
         if current_user and current_user.id in self.get_followers_user_ids():
             return Workout.workout_visibility.in_(

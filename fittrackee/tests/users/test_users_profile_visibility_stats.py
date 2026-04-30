@@ -24,9 +24,10 @@ from fittrackee.tests.fixtures.fixtures_workouts import update_workout
 from fittrackee.users.models import User
 from fittrackee.visibility_levels import VisibilityLevel
 from fittrackee.workouts.models import Sport, Workout
-from fittrackee.workouts.services import WorkoutGpxService
+from fittrackee.workouts.services import WorkoutFitService, WorkoutGpxService
 
 from ..mixins import ApiTestCaseMixin
+from ..workouts.mixins import WorkoutFileMixin
 
 
 class TestUserProfileVisibilityStats(ApiTestCaseMixin):
@@ -500,7 +501,7 @@ GPX_FILE_SIMPLE = """<?xml version='1.0' encoding='UTF-8'?>
 """
 
 
-class TestFileImportWorkoutVisibilityStats(ApiTestCaseMixin):
+class TestFileImportWorkoutVisibilityStats(ApiTestCaseMixin, WorkoutFileMixin):
     """
     Tests for user profile statistics visibility filtering for
     file-imported workouts (GPX/FIT/TCX).
@@ -737,6 +738,438 @@ class TestFileImportWorkoutVisibilityStats(ApiTestCaseMixin):
 
         assert user_data["nb_workouts"] == 2, (
             "Owner should see all 2 GPX-imported workouts"
+        )
+        assert user_data.get("nb_sports") == 2, (
+            "Owner should see both sports"
+        )
+
+    def test_gpx_import_mixed_visibility_detailed_stats_for_other_user(
+        self,
+        app: Flask,
+        user_1: User,
+        user_2: User,
+        sport_1_cycling: Sport,
+        sport_2_running: Sport,
+    ) -> None:
+        """
+        Test that when a user has mixed visibility workouts imported from GPX:
+        - Public workouts ARE included in ALL statistics for other users
+        - Private workouts are NOT included in ANY statistics
+
+        This test verifies that total_distance, total_duration, total_ascent,
+        nb_sports, sports_list are all properly filtered by visibility.
+        """
+        with patch.object(
+            WorkoutGpxService, "get_weather_data", return_value=None
+        ):
+            service1 = WorkoutGpxService(
+                user_2,
+                BytesIO(str.encode(GPX_FILE_SIMPLE)),
+                sport_1_cycling,
+                sport_1_cycling.stopped_speed_threshold,
+                get_weather=False,
+            )
+            service1.process_workout()
+            db.session.commit()
+            workout1 = Workout.query.filter_by(user_id=user_2.id).first()
+            if workout1:
+                workout1.workout_visibility = VisibilityLevel.PUBLIC
+                db.session.commit()
+
+            service2 = WorkoutGpxService(
+                user_2,
+                BytesIO(str.encode(GPX_FILE_SIMPLE)),
+                sport_2_running,
+                sport_2_running.stopped_speed_threshold,
+                get_weather=False,
+            )
+            service2.process_workout()
+            db.session.commit()
+            workouts = Workout.query.filter_by(user_id=user_2.id).all()
+            for workout in workouts:
+                if workout.sport_id == sport_2_running.id:
+                    workout.workout_visibility = VisibilityLevel.PRIVATE
+                    db.session.commit()
+
+        public_workout = Workout.query.filter_by(
+            user_id=user_2.id, workout_visibility=VisibilityLevel.PUBLIC
+        ).first()
+        assert public_workout is not None
+
+        client, auth_token = self.get_test_client_and_auth_token(
+            app, user_1.email
+        )
+
+        response = client.get(
+            f"/api/users/{user_2.username}",
+            headers=dict(Authorization=f"Bearer {auth_token}"),
+        )
+
+        assert response.status_code == 200
+        data = json.loads(response.data.decode())
+        user_data = data["data"]["users"][0]
+
+        assert user_data["nb_workouts"] == 1, (
+            "Only public GPX-imported workout should be counted "
+            "for other users in nb_workouts"
+        )
+        assert user_data["nb_sports"] == 1, (
+            "Only 1 sport (public workout's sport) should be counted"
+        )
+        assert user_data["sports_list"] == [sport_1_cycling.id], (
+            "Only public workout's sport should be in sports_list"
+        )
+        assert user_data["total_distance"] == public_workout.distance, (
+            "Only public workout's distance should be included"
+        )
+        assert user_data["total_duration"] == str(public_workout.moving), (
+            "Only public workout's duration should be included"
+        )
+        assert user_data["total_ascent"] == float(
+            public_workout.ascent or 0
+        ), (
+            "Only public workout's ascent should be included"
+        )
+
+    def test_gpx_import_owner_sees_all_detailed_stats(
+        self,
+        app: Flask,
+        user_2: User,
+        sport_1_cycling: Sport,
+        sport_2_running: Sport,
+    ) -> None:
+        """
+        Test that owner sees ALL their GPX-imported workouts in ALL statistics,
+        regardless of visibility level.
+
+        This test verifies that total_distance, total_duration, total_ascent,
+        nb_sports, sports_list all include all workouts for the owner.
+        """
+        with patch.object(
+            WorkoutGpxService, "get_weather_data", return_value=None
+        ):
+            service1 = WorkoutGpxService(
+                user_2,
+                BytesIO(str.encode(GPX_FILE_SIMPLE)),
+                sport_1_cycling,
+                sport_1_cycling.stopped_speed_threshold,
+                get_weather=False,
+            )
+            service1.process_workout()
+            db.session.commit()
+            workout1 = Workout.query.filter_by(user_id=user_2.id).first()
+            if workout1:
+                workout1.workout_visibility = VisibilityLevel.PUBLIC
+                db.session.commit()
+
+            service2 = WorkoutGpxService(
+                user_2,
+                BytesIO(str.encode(GPX_FILE_SIMPLE)),
+                sport_2_running,
+                sport_2_running.stopped_speed_threshold,
+                get_weather=False,
+            )
+            service2.process_workout()
+            db.session.commit()
+            workouts = Workout.query.filter_by(user_id=user_2.id).all()
+            for workout in workouts:
+                if workout.sport_id == sport_2_running.id:
+                    workout.workout_visibility = VisibilityLevel.PRIVATE
+                    db.session.commit()
+
+        all_workouts = Workout.query.filter_by(user_id=user_2.id).all()
+        assert len(all_workouts) == 2
+
+        total_distance = sum(w.distance for w in all_workouts)
+        total_ascent = sum(float(w.ascent or 0) for w in all_workouts)
+
+        client, auth_token = self.get_test_client_and_auth_token(
+            app, user_2.email
+        )
+
+        response = client.get(
+            f"/api/users/{user_2.username}",
+            headers=dict(Authorization=f"Bearer {auth_token}"),
+        )
+
+        assert response.status_code == 200
+        data = json.loads(response.data.decode())
+        user_data = data["data"]["users"][0]
+
+        assert user_data["nb_workouts"] == 2, (
+            "Owner should see all 2 GPX-imported workouts"
+        )
+        assert user_data["nb_sports"] == 2, (
+            "Owner should see both sports"
+        )
+        assert set(user_data["sports_list"]) == {
+            sport_1_cycling.id,
+            sport_2_running.id,
+        }, (
+            "Owner should see both sports in sports_list"
+        )
+        assert user_data["total_distance"] == total_distance, (
+            "Owner should see total distance from both workouts"
+        )
+        assert user_data["total_ascent"] == total_ascent, (
+            "Owner should see total ascent from both workouts"
+        )
+
+
+class TestFitImportWorkoutVisibilityStats(ApiTestCaseMixin, WorkoutFileMixin):
+    """
+    Tests for user profile statistics visibility filtering for
+    FIT file-imported workouts.
+
+    These tests verify that visibility filtering works correctly for
+    FIT file-imported workouts.
+    """
+
+    def create_workout_from_fit(
+        self,
+        app: Flask,
+        user: User,
+        sport: Sport,
+        file_name: str,
+        visibility: VisibilityLevel,
+    ) -> Workout:
+        """Helper to create a workout from FIT file with specific visibility."""
+        with patch.object(
+            WorkoutFitService, "get_weather_data", return_value=None
+        ):
+            service = WorkoutFitService(
+                user,
+                self.get_fit_file_content(app, file_name=file_name),
+                sport,
+                sport.stopped_speed_threshold,
+                get_weather=False,
+            )
+            service.process_workout()
+            db.session.commit()
+
+            workout = Workout.query.filter_by(user_id=user.id).first()
+            if workout:
+                workout.workout_visibility = visibility
+                db.session.commit()
+            return workout
+
+    def test_fit_import_public_workout_included_in_owner_stats(
+        self,
+        app: Flask,
+        user_1: User,
+        sport_1_cycling: Sport,
+    ) -> None:
+        """
+        Test that owner can see their own FIT-imported public workout
+        in statistics.
+        """
+        self.create_workout_from_fit(
+            app,
+            user_1,
+            sport_1_cycling,
+            "example.fit",
+            VisibilityLevel.PUBLIC,
+        )
+
+        workout = Workout.query.filter_by(user_id=user_1.id).first()
+        assert workout is not None
+
+        client, auth_token = self.get_test_client_and_auth_token(
+            app, user_1.email
+        )
+
+        response = client.get(
+            f"/api/users/{user_1.username}",
+            headers=dict(Authorization=f"Bearer {auth_token}"),
+        )
+
+        assert response.status_code == 200
+        data = json.loads(response.data.decode())
+        user_data = data["data"]["users"][0]
+
+        assert user_data["nb_workouts"] == 1
+        assert user_data["total_distance"] == workout.distance
+        assert user_data["total_duration"] == str(workout.moving)
+        assert user_data["total_ascent"] == float(workout.ascent or 0)
+
+    def test_fit_import_private_workout_excluded_from_other_user_stats(
+        self,
+        app: Flask,
+        user_1: User,
+        user_2: User,
+        sport_1_cycling: Sport,
+    ) -> None:
+        """
+        Test that FIT-imported private workouts are EXCLUDED from
+        statistics when viewed by other users.
+
+        This verifies that visibility filtering works correctly for
+        FIT file-imported workouts.
+        """
+        self.create_workout_from_fit(
+            app,
+            user_2,
+            sport_1_cycling,
+            "example.fit",
+            VisibilityLevel.PRIVATE,
+        )
+
+        client, auth_token = self.get_test_client_and_auth_token(
+            app, user_1.email
+        )
+
+        response = client.get(
+            f"/api/users/{user_2.username}",
+            headers=dict(Authorization=f"Bearer {auth_token}"),
+        )
+
+        assert response.status_code == 200
+        data = json.loads(response.data.decode())
+        user_data = data["data"]["users"][0]
+
+        assert user_data["nb_workouts"] == 0, (
+            "FIT-imported private workout should NOT be counted "
+            "when viewed by other users"
+        )
+        assert user_data.get("total_distance") in [0, None, 0.0], (
+            "FIT-imported private workout distance should NOT be included"
+        )
+
+    def test_fit_import_mixed_visibility_stats_for_other_user(
+        self,
+        app: Flask,
+        user_1: User,
+        user_2: User,
+        sport_1_cycling: Sport,
+        sport_2_running: Sport,
+    ) -> None:
+        """
+        Test that when a user has mixed visibility workouts imported from FIT:
+        - Public workouts ARE included in statistics for other users
+        - Private workouts are NOT included
+
+        This verifies that visibility filtering works correctly for
+        FIT file-imported workouts with different visibility levels.
+        """
+        with patch.object(
+            WorkoutFitService, "get_weather_data", return_value=None
+        ):
+            service1 = WorkoutFitService(
+                user_2,
+                self.get_fit_file_content(app, file_name="example.fit"),
+                sport_1_cycling,
+                sport_1_cycling.stopped_speed_threshold,
+                get_weather=False,
+            )
+            service1.process_workout()
+            db.session.commit()
+            workout1 = Workout.query.filter_by(user_id=user_2.id).first()
+            if workout1:
+                workout1.workout_visibility = VisibilityLevel.PUBLIC
+                db.session.commit()
+
+            service2 = WorkoutFitService(
+                user_2,
+                self.get_fit_file_content(app, file_name="example.fit"),
+                sport_2_running,
+                sport_2_running.stopped_speed_threshold,
+                get_weather=False,
+            )
+            service2.process_workout()
+            db.session.commit()
+            workouts = Workout.query.filter_by(user_id=user_2.id).all()
+            for workout in workouts:
+                if workout.sport_id == sport_2_running.id:
+                    workout.workout_visibility = VisibilityLevel.PRIVATE
+                    db.session.commit()
+
+        public_workout = Workout.query.filter_by(
+            user_id=user_2.id, workout_visibility=VisibilityLevel.PUBLIC
+        ).first()
+        assert public_workout is not None
+
+        client, auth_token = self.get_test_client_and_auth_token(
+            app, user_1.email
+        )
+
+        response = client.get(
+            f"/api/users/{user_2.username}",
+            headers=dict(Authorization=f"Bearer {auth_token}"),
+        )
+
+        assert response.status_code == 200
+        data = json.loads(response.data.decode())
+        user_data = data["data"]["users"][0]
+
+        assert user_data["nb_workouts"] == 1, (
+            "Only public FIT-imported workout should be counted "
+            "for other users"
+        )
+        assert user_data["nb_sports"] == 1
+        assert user_data["sports_list"] == [sport_1_cycling.id]
+        assert user_data["total_distance"] == public_workout.distance
+
+    def test_fit_import_owner_sees_all_workouts_in_stats(
+        self,
+        app: Flask,
+        user_2: User,
+        sport_1_cycling: Sport,
+        sport_2_running: Sport,
+    ) -> None:
+        """
+        Test that owner sees ALL their FIT-imported workouts in statistics,
+        regardless of visibility level.
+        """
+        with patch.object(
+            WorkoutFitService, "get_weather_data", return_value=None
+        ):
+            service1 = WorkoutFitService(
+                user_2,
+                self.get_fit_file_content(app, file_name="example.fit"),
+                sport_1_cycling,
+                sport_1_cycling.stopped_speed_threshold,
+                get_weather=False,
+            )
+            service1.process_workout()
+            db.session.commit()
+            workout1 = Workout.query.filter_by(user_id=user_2.id).first()
+            if workout1:
+                workout1.workout_visibility = VisibilityLevel.PUBLIC
+                db.session.commit()
+
+            service2 = WorkoutFitService(
+                user_2,
+                self.get_fit_file_content(app, file_name="example.fit"),
+                sport_2_running,
+                sport_2_running.stopped_speed_threshold,
+                get_weather=False,
+            )
+            service2.process_workout()
+            db.session.commit()
+            workouts = Workout.query.filter_by(user_id=user_2.id).all()
+            for workout in workouts:
+                if workout.sport_id == sport_2_running.id:
+                    workout.workout_visibility = VisibilityLevel.PRIVATE
+                    db.session.commit()
+
+        all_workouts = Workout.query.filter_by(user_id=user_2.id).all()
+        assert len(all_workouts) == 2
+
+        client, auth_token = self.get_test_client_and_auth_token(
+            app, user_2.email
+        )
+
+        response = client.get(
+            f"/api/users/{user_2.username}",
+            headers=dict(Authorization=f"Bearer {auth_token}"),
+        )
+
+        assert response.status_code == 200
+        data = json.loads(response.data.decode())
+        user_data = data["data"]["users"][0]
+
+        assert user_data["nb_workouts"] == 2, (
+            "Owner should see all 2 FIT-imported workouts"
         )
         assert user_data.get("nb_sports") == 2, (
             "Owner should see both sports"
