@@ -302,6 +302,130 @@ class TestPostCommentReport(ReportTestCase):
 
         self.assert_400(response, "a report already exists")
 
+    @pytest.mark.parametrize(
+        "input_visibility",
+        [
+            VisibilityLevel.PRIVATE,
+            VisibilityLevel.FOLLOWERS,
+        ],
+    )
+    def test_it_returns_404_when_comment_is_not_visible(
+        self,
+        input_visibility: VisibilityLevel,
+        app: Flask,
+        user_1: User,
+        user_2: User,
+        sport_1_cycling: Sport,
+        workout_cycling_user_2: Workout,
+    ) -> None:
+        workout_cycling_user_2.workout_visibility = VisibilityLevel.PUBLIC
+        comment = self.create_comment(
+            user_2,
+            workout_cycling_user_2,
+            text_visibility=input_visibility,
+        )
+        client, auth_token = self.get_test_client_and_auth_token(
+            app, user_1.email
+        )
+        comment_id = comment.short_id
+
+        response = client.post(
+            self.route,
+            content_type="application/json",
+            data=json.dumps(
+                dict(
+                    note=self.random_string(),
+                    object_id=comment_id,
+                    object_type=self.object_type,
+                )
+            ),
+            headers=dict(Authorization=f"Bearer {auth_token}"),
+        )
+
+        self.assert_404_with_message(
+            response,
+            f"comment not found (id: {comment_id})",
+        )
+
+    def test_it_returns_404_when_comment_is_public_but_user_is_blocked(
+        self,
+        app: Flask,
+        user_1: User,
+        user_2: User,
+        sport_1_cycling: Sport,
+        workout_cycling_user_2: Workout,
+    ) -> None:
+        workout_cycling_user_2.workout_visibility = VisibilityLevel.PUBLIC
+        comment = self.create_comment(
+            user_2,
+            workout_cycling_user_2,
+            text_visibility=VisibilityLevel.PUBLIC,
+        )
+        user_2.blocks_user(user_1)
+        db.session.commit()
+        client, auth_token = self.get_test_client_and_auth_token(
+            app, user_1.email
+        )
+        comment_id = comment.short_id
+
+        response = client.post(
+            self.route,
+            content_type="application/json",
+            data=json.dumps(
+                dict(
+                    note=self.random_string(),
+                    object_id=comment_id,
+                    object_type=self.object_type,
+                )
+            ),
+            headers=dict(Authorization=f"Bearer {auth_token}"),
+        )
+
+        self.assert_404_with_message(
+            response,
+            f"comment not found (id: {comment_id})",
+        )
+
+    def test_it_returns_404_when_comment_is_followers_only_and_user_is_not_follower(
+        self,
+        app: Flask,
+        user_1: User,
+        user_2: User,
+        user_3: User,
+        sport_1_cycling: Sport,
+        workout_cycling_user_2: Workout,
+        follow_request_from_user_1_to_user_2: "FollowRequest",
+    ) -> None:
+        user_2.approves_follow_request_from(user_1)
+        workout_cycling_user_2.workout_visibility = VisibilityLevel.PUBLIC
+        comment = self.create_comment(
+            user_2,
+            workout_cycling_user_2,
+            text_visibility=VisibilityLevel.FOLLOWERS,
+        )
+        client, auth_token = self.get_test_client_and_auth_token(
+            app, user_3.email
+        )
+        comment_id = comment.short_id
+
+        response = client.post(
+            self.route,
+            content_type="application/json",
+            data=json.dumps(
+                dict(
+                    note=self.random_string(),
+                    object_id=comment_id,
+                    object_type=self.object_type,
+                )
+            ),
+            headers=dict(Authorization=f"Bearer {auth_token}"),
+        )
+
+        self.assert_404_with_message(
+            response,
+            f"comment not found (id: {comment_id})",
+        )
+
     def test_it_creates_report_for_comment(
         self,
         app: Flask,
@@ -571,6 +695,115 @@ class TestPostWorkoutReport(ReportTestCase):
         )
 
         self.assert_400(response, "a report already exists")
+
+    @pytest.mark.parametrize(
+        "input_visibility",
+        [
+            VisibilityLevel.PRIVATE,
+            VisibilityLevel.FOLLOWERS,
+        ],
+    )
+    def test_it_returns_404_when_workout_is_not_visible(
+        self,
+        input_visibility: VisibilityLevel,
+        app: Flask,
+        user_1: User,
+        user_2: User,
+        sport_1_cycling: Sport,
+        workout_cycling_user_2: Workout,
+    ) -> None:
+        workout_cycling_user_2.workout_visibility = input_visibility
+        client, auth_token = self.get_test_client_and_auth_token(
+            app, user_1.email
+        )
+        workout_id = workout_cycling_user_2.short_id
+
+        response = client.post(
+            self.route,
+            content_type="application/json",
+            data=json.dumps(
+                dict(
+                    note=self.random_string(),
+                    object_id=workout_id,
+                    object_type=self.object_type,
+                )
+            ),
+            headers=dict(Authorization=f"Bearer {auth_token}"),
+        )
+
+        self.assert_404_with_message(
+            response,
+            f"workout not found (id: {workout_id})",
+        )
+
+    def test_it_returns_404_when_workout_is_public_but_user_is_blocked(
+        self,
+        app: Flask,
+        user_1: User,
+        user_2: User,
+        sport_1_cycling: Sport,
+        workout_cycling_user_2: Workout,
+    ) -> None:
+        workout_cycling_user_2.workout_visibility = VisibilityLevel.PUBLIC
+        user_2.blocks_user(user_1)
+        db.session.commit()
+        client, auth_token = self.get_test_client_and_auth_token(
+            app, user_1.email
+        )
+        workout_id = workout_cycling_user_2.short_id
+
+        response = client.post(
+            self.route,
+            content_type="application/json",
+            data=json.dumps(
+                dict(
+                    note=self.random_string(),
+                    object_id=workout_id,
+                    object_type=self.object_type,
+                )
+            ),
+            headers=dict(Authorization=f"Bearer {auth_token}"),
+        )
+
+        self.assert_404_with_message(
+            response,
+            f"workout not found (id: {workout_id})",
+        )
+
+    def test_it_returns_404_when_workout_is_followers_only_and_user_is_not_follower(
+        self,
+        app: Flask,
+        user_1: User,
+        user_2: User,
+        user_3: User,
+        sport_1_cycling: Sport,
+        workout_cycling_user_2: Workout,
+        follow_request_from_user_1_to_user_2: "FollowRequest",
+    ) -> None:
+        user_2.approves_follow_request_from(user_1)
+        workout_cycling_user_2.workout_visibility = VisibilityLevel.FOLLOWERS
+        client, auth_token = self.get_test_client_and_auth_token(
+            app, user_3.email
+        )
+        workout_id = workout_cycling_user_2.short_id
+
+        response = client.post(
+            self.route,
+            content_type="application/json",
+            data=json.dumps(
+                dict(
+                    note=self.random_string(),
+                    object_id=workout_id,
+                    object_type=self.object_type,
+                )
+            ),
+            headers=dict(Authorization=f"Bearer {auth_token}"),
+        )
+
+        self.assert_404_with_message(
+            response,
+            f"workout not found (id: {workout_id})",
+        )
 
     def test_it_creates_report_for_workout(
         self,
@@ -3992,3 +4225,244 @@ class TestGetReportsUnresolved(ReportTestCase):
             invalid_scope="reports:write",
             expected_endpoint_scope="reports:read",
         )
+
+
+class TestPostReportAfterResolution(ReportTestCase):
+    route = "/api/reports"
+
+    def test_it_allows_reporting_workout_again_after_resolution(
+        self,
+        app: Flask,
+        user_1: User,
+        user_2: User,
+        user_1_moderator: User,
+        sport_1_cycling: Sport,
+        workout_cycling_user_2: Workout,
+    ) -> None:
+        workout_cycling_user_2.workout_visibility = VisibilityLevel.PUBLIC
+        report = self.create_report(
+            reporter=user_1, reported_object=workout_cycling_user_2
+        )
+        report.resolved = True
+        report.resolved_at = datetime.now(timezone.utc)
+        report.resolved_by = user_1_moderator.id
+        db.session.commit()
+        client, auth_token = self.get_test_client_and_auth_token(
+            app, user_1.email
+        )
+        report_note = self.random_string()
+
+        response = client.post(
+            self.route,
+            content_type="application/json",
+            data=json.dumps(
+                dict(
+                    note=report_note,
+                    object_id=workout_cycling_user_2.short_id,
+                    object_type="workout",
+                )
+            ),
+            headers=dict(Authorization=f"Bearer {auth_token}"),
+        )
+
+        assert response.status_code == 201
+        assert response.json == {"status": "created"}
+        reports = Report.query.filter_by(
+            reported_by=user_1.id, object_type="workout"
+        ).all()
+        assert len(reports) == 2
+        unresolved_reports = [r for r in reports if not r.resolved]
+        assert len(unresolved_reports) == 1
+        assert unresolved_reports[0].note == report_note
+        assert unresolved_reports[0].resolved is False
+        assert unresolved_reports[0].resolved_at is None
+
+    def test_it_allows_reporting_comment_again_after_resolution(
+        self,
+        app: Flask,
+        user_1: User,
+        user_2: User,
+        user_1_moderator: User,
+        sport_1_cycling: Sport,
+        workout_cycling_user_2: Workout,
+    ) -> None:
+        workout_cycling_user_2.workout_visibility = VisibilityLevel.PUBLIC
+        comment = self.create_comment(
+            user_2,
+            workout_cycling_user_2,
+            text_visibility=VisibilityLevel.PUBLIC,
+        )
+        report = self.create_report(reporter=user_1, reported_object=comment)
+        report.resolved = True
+        report.resolved_at = datetime.now(timezone.utc)
+        report.resolved_by = user_1_moderator.id
+        db.session.commit()
+        client, auth_token = self.get_test_client_and_auth_token(
+            app, user_1.email
+        )
+        report_note = self.random_string()
+
+        response = client.post(
+            self.route,
+            content_type="application/json",
+            data=json.dumps(
+                dict(
+                    note=report_note,
+                    object_id=comment.short_id,
+                    object_type="comment",
+                )
+            ),
+            headers=dict(Authorization=f"Bearer {auth_token}"),
+        )
+
+        assert response.status_code == 201
+        assert response.json == {"status": "created"}
+        reports = Report.query.filter_by(
+            reported_by=user_1.id, object_type="comment"
+        ).all()
+        assert len(reports) == 2
+        unresolved_reports = [r for r in reports if not r.resolved]
+        assert len(unresolved_reports) == 1
+        assert unresolved_reports[0].note == report_note
+        assert unresolved_reports[0].resolved is False
+        assert unresolved_reports[0].resolved_at is None
+
+    def test_it_allows_reporting_user_again_after_resolution(
+        self,
+        app: Flask,
+        user_1: User,
+        user_2: User,
+        user_1_moderator: User,
+    ) -> None:
+        report = self.create_report(reporter=user_1, reported_object=user_2)
+        report.resolved = True
+        report.resolved_at = datetime.now(timezone.utc)
+        report.resolved_by = user_1_moderator.id
+        db.session.commit()
+        client, auth_token = self.get_test_client_and_auth_token(
+            app, user_1.email
+        )
+        report_note = self.random_string()
+
+        response = client.post(
+            self.route,
+            content_type="application/json",
+            data=json.dumps(
+                dict(
+                    note=report_note,
+                    object_id=user_2.username,
+                    object_type="user",
+                )
+            ),
+            headers=dict(Authorization=f"Bearer {auth_token}"),
+        )
+
+        assert response.status_code == 201
+        assert response.json == {"status": "created"}
+        reports = Report.query.filter_by(
+            reported_by=user_1.id, object_type="user"
+        ).all()
+        assert len(reports) == 2
+        unresolved_reports = [r for r in reports if not r.resolved]
+        assert len(unresolved_reports) == 1
+        assert unresolved_reports[0].note == report_note
+        assert unresolved_reports[0].resolved is False
+        assert unresolved_reports[0].resolved_at is None
+
+    def test_resolved_report_is_not_counted_as_unresolved(
+        self,
+        app: Flask,
+        user_1: User,
+        user_2: User,
+        user_1_moderator: User,
+    ) -> None:
+        report = self.create_report(reporter=user_1, reported_object=user_2)
+        report.resolved = True
+        report.resolved_at = datetime.now(timezone.utc)
+        report.resolved_by = user_1_moderator.id
+        db.session.commit()
+        client, auth_token = self.get_test_client_and_auth_token(
+            app, user_1_moderator.email
+        )
+
+        response = client.get(
+            "/api/reports/unresolved",
+            content_type="application/json",
+            headers=dict(Authorization=f"Bearer {auth_token}"),
+        )
+
+        assert response.status_code == 200
+        data = json.loads(response.data.decode())
+        assert data["status"] == "success"
+        assert data["unresolved"] is False
+
+    def test_new_report_after_resolution_is_counted_as_unresolved(
+        self,
+        app: Flask,
+        user_1: User,
+        user_2: User,
+        user_1_moderator: User,
+    ) -> None:
+        first_report = self.create_report(
+            reporter=user_1, reported_object=user_2
+        )
+        first_report.resolved = True
+        first_report.resolved_at = datetime.now(timezone.utc)
+        first_report.resolved_by = user_1_moderator.id
+        db.session.commit()
+        self.create_report(reporter=user_1, reported_object=user_2)
+        client, auth_token = self.get_test_client_and_auth_token(
+            app, user_1_moderator.email
+        )
+
+        response = client.get(
+            "/api/reports/unresolved",
+            content_type="application/json",
+            headers=dict(Authorization=f"Bearer {auth_token}"),
+        )
+
+        assert response.status_code == 200
+        data = json.loads(response.data.decode())
+        assert data["status"] == "success"
+        assert data["unresolved"] is True
+
+    def test_it_prevents_duplicate_unresolved_report_after_resolution(
+        self,
+        app: Flask,
+        user_1: User,
+        user_2: User,
+        user_1_moderator: User,
+    ) -> None:
+        first_report = self.create_report(
+            reporter=user_1, reported_object=user_2
+        )
+        first_report.resolved = True
+        first_report.resolved_at = datetime.now(timezone.utc)
+        first_report.resolved_by = user_1_moderator.id
+        db.session.commit()
+        second_report = self.create_report(
+            reporter=user_1, reported_object=user_2
+        )
+        db.session.commit()
+        client, auth_token = self.get_test_client_and_auth_token(
+            app, user_1.email
+        )
+
+        response = client.post(
+            self.route,
+            content_type="application/json",
+            data=json.dumps(
+                dict(
+                    note=self.random_string(),
+                    object_id=user_2.username,
+                    object_type="user",
+                )
+            ),
+            headers=dict(Authorization=f"Bearer {auth_token}"),
+        )
+
+        self.assert_400(response, "a report already exists")
+        reports = Report.query.filter_by(
+            reported_by=user_1.id, object_type="user"
+        ).all()
+        assert len(reports) == 2
