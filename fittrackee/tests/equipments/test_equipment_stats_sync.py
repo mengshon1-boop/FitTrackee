@@ -27,7 +27,7 @@ from fittrackee.workouts.services.workout_from_file import (
 )
 
 from ..mixins import ApiTestCaseMixin
-from ..workouts.mixins import WorkoutGpxInfoMixin
+from ..workouts.mixins import WorkoutFileMixin, WorkoutGpxInfoMixin
 
 if TYPE_CHECKING:
     from fittrackee.workouts.models import Workout
@@ -106,12 +106,23 @@ def assert_api_equipment_stats_match_workouts(
     api_total_duration = sum(
         _parse_duration(w["duration"]) for w in api_workouts if w["duration"]
     )
+    api_total_moving = sum(
+        _parse_duration(w["moving"]) for w in api_workouts if w["moving"]
+    )
 
     assert float(api_equipment["total_distance"]) == pytest.approx(
         api_total_distance, abs=0.001
     ), (
         f"API equipment total_distance ({api_equipment['total_distance']}) "
         f"does not match API workouts sum ({api_total_distance})"
+    )
+
+    api_total_duration_in_hours = round(api_total_moving.total_seconds() / 3600, 1)
+    assert api_equipment["total_duration_in_hours"] == pytest.approx(
+        api_total_duration_in_hours, abs=0.1
+    ), (
+        f"API equipment total_duration_in_hours ({api_equipment['total_duration_in_hours']}) "
+        f"does not match API workouts moving sum in hours ({api_total_duration_in_hours})"
     )
 
     return equipment_data, db_workouts
@@ -499,7 +510,9 @@ class TestEquipmentStatsSyncViaAPI(ApiTestCaseMixin, WorkoutGpxInfoMixin):
         )
 
 
-class TestEquipmentStatsSyncWithFileImport(ApiTestCaseMixin, WorkoutGpxInfoMixin):
+class TestEquipmentStatsSyncWithFileImport(
+    ApiTestCaseMixin, WorkoutGpxInfoMixin, WorkoutFileMixin
+):
     def test_01_import_gpx_and_bind_equipment_via_service(
         self,
         app: Flask,
@@ -640,6 +653,75 @@ class TestEquipmentStatsSyncWithFileImport(ApiTestCaseMixin, WorkoutGpxInfoMixin
         db.session.refresh(equipment_bike_user_1)
         assert_equipment_stats_match_workouts(
             equipment_bike_user_1, [workout]
+        )
+
+        client, auth_token = self.get_test_client_and_auth_token(
+            app, user_1.email
+        )
+        assert_api_equipment_stats_match_workouts(
+            app, auth_token, equipment_bike_user_1
+        )
+
+    def test_03_import_fit_and_bind_equipment_via_service(
+        self,
+        app: Flask,
+        user_1: User,
+        sport_1_cycling: Sport,
+        equipment_bike_user_1: Equipment,
+    ) -> None:
+        fit_file_storage = self.get_file_storage(app, "example.fit")
+
+        service = WorkoutsFromFileCreationService(
+            auth_user=user_1,
+            file=fit_file_storage,
+            workouts_data={
+                "sport_id": sport_1_cycling.id,
+                "equipment_ids": [equipment_bike_user_1.short_id],
+            },
+        )
+        service.create()
+        db.session.commit()
+
+        db.session.refresh(equipment_bike_user_1)
+        workout = Workout.query.one()
+
+        assert_equipment_stats_match_workouts(
+            equipment_bike_user_1, [workout]
+        )
+
+        client, auth_token = self.get_test_client_and_auth_token(
+            app, user_1.email
+        )
+        assert_api_equipment_stats_match_workouts(
+            app, auth_token, equipment_bike_user_1
+        )
+
+    def test_04_import_zip_archive_and_bind_equipment_via_service(
+        self,
+        app: Flask,
+        user_1: User,
+        sport_1_cycling: Sport,
+        equipment_bike_user_1: Equipment,
+    ) -> None:
+        zip_file_storage = self.get_file_storage(app, "gpx_test.zip")
+
+        service = WorkoutsFromFileCreationService(
+            auth_user=user_1,
+            file=zip_file_storage,
+            workouts_data={
+                "sport_id": sport_1_cycling.id,
+                "equipment_ids": [equipment_bike_user_1.short_id],
+            },
+        )
+        service.create()
+        db.session.commit()
+
+        db.session.refresh(equipment_bike_user_1)
+        workouts = Workout.query.all()
+        assert len(workouts) == 3
+
+        assert_equipment_stats_match_workouts(
+            equipment_bike_user_1, workouts
         )
 
         client, auth_token = self.get_test_client_and_auth_token(
