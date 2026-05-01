@@ -714,3 +714,275 @@ class TestRecordsRecalculation(WorkoutApiTestCaseMixin):
             self._assert_record_value(
                 user_1, sport_2_running, "FD", 25.0, cycling_workout
             )
+
+    def test_delete_maximum_speed_record_falls_back_to_second_best(
+        self,
+        app: Flask,
+        user_1: User,
+        sport_1_cycling: Sport,
+    ) -> None:
+        """Test that deleting current maximum speed workout makes second best the new record."""
+        with app.app_context():
+            client, auth_token = self.get_test_client_and_auth_token(
+                app, user_1.email
+            )
+
+            response1 = client.post(
+                "/api/workouts/no_gpx",
+                content_type="application/json",
+                json={
+                    "sport_id": sport_1_cycling.id,
+                    "duration": 3600,
+                    "distance": 10.0,
+                    "workout_date": "2024-01-01 10:00",
+                },
+                headers=dict(Authorization=f"Bearer {auth_token}"),
+            )
+            assert response1.status_code == 201
+            data1 = json.loads(response1.data.decode())
+            workout1 = Workout.query.filter_by(
+                uuid=data1["data"]["workouts"][0]["uuid"]
+            ).one()
+
+            response2 = client.post(
+                "/api/workouts/no_gpx",
+                content_type="application/json",
+                json={
+                    "sport_id": sport_1_cycling.id,
+                    "duration": 1800,
+                    "distance": 10.0,
+                    "workout_date": "2024-01-02 10:00",
+                },
+                headers=dict(Authorization=f"Bearer {auth_token}"),
+            )
+            assert response2.status_code == 201
+            data2 = json.loads(response2.data.decode())
+            workout2_short_id = data2["data"]["workouts"][0]["id"]
+            workout2 = Workout.query.filter_by(
+                uuid=data2["data"]["workouts"][0]["uuid"]
+            ).one()
+
+            self._assert_record_value(user_1, sport_1_cycling, "MS", 20.0, workout2)
+            self._assert_record_value(user_1, sport_1_cycling, "AS", 20.0, workout2)
+
+            response = client.delete(
+                f"/api/workouts/{workout2_short_id}",
+                headers=dict(Authorization=f"Bearer {auth_token}"),
+            )
+
+            assert response.status_code == 204
+            db.session.expire_all()
+
+            self._assert_record_value(user_1, sport_1_cycling, "MS", 10.0, workout1)
+            self._assert_record_value(user_1, sport_1_cycling, "AS", 10.0, workout1)
+
+    def test_edit_maximum_speed_to_worse_value_falls_back(
+        self,
+        app: Flask,
+        user_1: User,
+        sport_1_cycling: Sport,
+    ) -> None:
+        """Test that editing current maximum speed to a worse value updates records to second best."""
+        with app.app_context():
+            client, auth_token = self.get_test_client_and_auth_token(
+                app, user_1.email
+            )
+
+            response1 = client.post(
+                "/api/workouts/no_gpx",
+                content_type="application/json",
+                json={
+                    "sport_id": sport_1_cycling.id,
+                    "duration": 1800,
+                    "distance": 10.0,
+                    "workout_date": "2024-01-01 10:00",
+                },
+                headers=dict(Authorization=f"Bearer {auth_token}"),
+            )
+            assert response1.status_code == 201
+            data1 = json.loads(response1.data.decode())
+            workout1_short_id = data1["data"]["workouts"][0]["id"]
+            workout1 = Workout.query.filter_by(
+                uuid=data1["data"]["workouts"][0]["uuid"]
+            ).one()
+
+            response2 = client.post(
+                "/api/workouts/no_gpx",
+                content_type="application/json",
+                json={
+                    "sport_id": sport_1_cycling.id,
+                    "duration": 3600,
+                    "distance": 10.0,
+                    "workout_date": "2024-01-02 10:00",
+                },
+                headers=dict(Authorization=f"Bearer {auth_token}"),
+            )
+            assert response2.status_code == 201
+            data2 = json.loads(response2.data.decode())
+            workout2 = Workout.query.filter_by(
+                uuid=data2["data"]["workouts"][0]["uuid"]
+            ).one()
+
+            self._assert_record_value(user_1, sport_1_cycling, "MS", 20.0, workout1)
+            self._assert_record_value(user_1, sport_1_cycling, "AS", 20.0, workout1)
+
+            response = client.patch(
+                f"/api/workouts/{workout1_short_id}",
+                content_type="application/json",
+                json={
+                    "distance": 10.0,
+                    "duration": 3600,
+                    "workout_date": "2024-01-01 10:00",
+                },
+                headers=dict(Authorization=f"Bearer {auth_token}"),
+            )
+
+            assert response.status_code == 200
+            db.session.expire_all()
+
+            self._assert_record_value(user_1, sport_1_cycling, "MS", 10.0, workout2)
+            self._assert_record_value(user_1, sport_1_cycling, "AS", 10.0, workout2)
+
+    def test_delete_best_pace_record_falls_back_to_second_best(
+        self,
+        app: Flask,
+        user_1: User,
+        sport_2_running: Sport,
+    ) -> None:
+        """Test that deleting current best pace workout makes second best the new record."""
+        with app.app_context():
+            client, auth_token = self.get_test_client_and_auth_token(
+                app, user_1.email
+            )
+
+            response1 = client.post(
+                "/api/workouts/no_gpx",
+                content_type="application/json",
+                json={
+                    "sport_id": sport_2_running.id,
+                    "duration": 3600,
+                    "distance": 10.0,
+                    "workout_date": "2024-01-01 10:00",
+                },
+                headers=dict(Authorization=f"Bearer {auth_token}"),
+            )
+            assert response1.status_code == 201
+            data1 = json.loads(response1.data.decode())
+            workout_slower_pace = Workout.query.filter_by(
+                uuid=data1["data"]["workouts"][0]["uuid"]
+            ).one()
+
+            response2 = client.post(
+                "/api/workouts/no_gpx",
+                content_type="application/json",
+                json={
+                    "sport_id": sport_2_running.id,
+                    "duration": 3000,
+                    "distance": 10.0,
+                    "workout_date": "2024-01-02 10:00",
+                },
+                headers=dict(Authorization=f"Bearer {auth_token}"),
+            )
+            assert response2.status_code == 201
+            data2 = json.loads(response2.data.decode())
+            workout_faster_pace_short_id = data2["data"]["workouts"][0]["id"]
+            workout_faster_pace = Workout.query.filter_by(
+                uuid=data2["data"]["workouts"][0]["uuid"]
+            ).one()
+
+            self._assert_record_value(
+                user_1, sport_2_running, "AP", 300.0, workout_faster_pace
+            )
+            self._assert_record_value(
+                user_1, sport_2_running, "BP", 300.0, workout_faster_pace
+            )
+
+            response = client.delete(
+                f"/api/workouts/{workout_faster_pace_short_id}",
+                headers=dict(Authorization=f"Bearer {auth_token}"),
+            )
+
+            assert response.status_code == 204
+            db.session.expire_all()
+
+            self._assert_record_value(
+                user_1, sport_2_running, "AP", 360.0, workout_slower_pace
+            )
+            self._assert_record_value(
+                user_1, sport_2_running, "BP", 360.0, workout_slower_pace
+            )
+
+    def test_edit_best_pace_to_worse_value_falls_back(
+        self,
+        app: Flask,
+        user_1: User,
+        sport_2_running: Sport,
+    ) -> None:
+        """Test that editing current best pace to a worse value updates records to second best."""
+        with app.app_context():
+            client, auth_token = self.get_test_client_and_auth_token(
+                app, user_1.email
+            )
+
+            response1 = client.post(
+                "/api/workouts/no_gpx",
+                content_type="application/json",
+                json={
+                    "sport_id": sport_2_running.id,
+                    "duration": 3000,
+                    "distance": 10.0,
+                    "workout_date": "2024-01-01 10:00",
+                },
+                headers=dict(Authorization=f"Bearer {auth_token}"),
+            )
+            assert response1.status_code == 201
+            data1 = json.loads(response1.data.decode())
+            workout_faster_pace_short_id = data1["data"]["workouts"][0]["id"]
+            workout_faster_pace = Workout.query.filter_by(
+                uuid=data1["data"]["workouts"][0]["uuid"]
+            ).one()
+
+            response2 = client.post(
+                "/api/workouts/no_gpx",
+                content_type="application/json",
+                json={
+                    "sport_id": sport_2_running.id,
+                    "duration": 3600,
+                    "distance": 10.0,
+                    "workout_date": "2024-01-02 10:00",
+                },
+                headers=dict(Authorization=f"Bearer {auth_token}"),
+            )
+            assert response2.status_code == 201
+            data2 = json.loads(response2.data.decode())
+            workout_slower_pace = Workout.query.filter_by(
+                uuid=data2["data"]["workouts"][0]["uuid"]
+            ).one()
+
+            self._assert_record_value(
+                user_1, sport_2_running, "AP", 300.0, workout_faster_pace
+            )
+            self._assert_record_value(
+                user_1, sport_2_running, "BP", 300.0, workout_faster_pace
+            )
+
+            response = client.patch(
+                f"/api/workouts/{workout_faster_pace_short_id}",
+                content_type="application/json",
+                json={
+                    "distance": 10.0,
+                    "duration": 3600,
+                    "workout_date": "2024-01-01 10:00",
+                },
+                headers=dict(Authorization=f"Bearer {auth_token}"),
+            )
+
+            assert response.status_code == 200
+            db.session.expire_all()
+
+            self._assert_record_value(
+                user_1, sport_2_running, "AP", 360.0, workout_slower_pace
+            )
+            self._assert_record_value(
+                user_1, sport_2_running, "BP", 360.0, workout_slower_pace
+            )
