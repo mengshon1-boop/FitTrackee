@@ -935,8 +935,6 @@ def on_workout_delete(
     def receive_after_flush(session: Session, context: Any) -> None:
         from fittrackee.users.models import Notification
 
-        # Equipments must be removed before deleting workout
-        # in order to recalculate equipments totals
         if old_workout.equipments:
             raise Exception("equipments exists, remove them first")
 
@@ -950,7 +948,6 @@ def on_workout_delete(
                 os.remove(get_absolute_file_path(old_workout.original_file))
             except OSError:
                 appLog.error("original file not found when deleting workout")
-            # delete generated gpx file when original file is not a gpx
             original_file_extension = get_file_extension(
                 old_workout.original_file
             )
@@ -964,8 +961,6 @@ def on_workout_delete(
                         )
                     )
                 except OSError:
-                    # note: .gpx files are no longer stored from
-                    # version 1.1.0 onwards
                     pass
 
         Notification.query.filter(
@@ -978,6 +973,10 @@ def on_workout_delete(
                 ]
             ),
         ).delete()
+
+        update_records(
+            old_workout.user_id, old_workout.sport_id, connection, session
+        )
 
 
 @listens_for(Workout.equipments, "append")
@@ -1244,9 +1243,8 @@ def on_record_delete(
 ) -> None:
     @listens_for(db.Session, "after_flush", once=True)
     def receive_after_flush(session: Session, context: Any) -> None:
-        workout = old_record.workout
         new_records = Workout.get_user_workout_records(
-            workout.user_id, workout.sport_id
+            old_record.user_id, old_record.sport_id
         )
         for record_type, record_data in new_records.items():
             if (
